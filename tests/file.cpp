@@ -19,6 +19,7 @@
     #include <unistd.h>
 #endif
 
+#include "vkm_log/assert.h"
 #include "vkm_log/log_file.h"
 #include "vkm_log/logger.h"
 
@@ -407,6 +408,19 @@ TEST("a print of the program's own that stderr refused leaves the log's console 
     CHECK(readText(console).find("[INFO] a line the console takes") != std::string::npos);
     CHECK(readText(path).find("Cannot write to the console") == std::string::npos);
 #endif
+}
+
+TEST("with no file open the log's own line is written by its call, so a stop right after keeps it") {
+    Vkm::Test::writeText(scratch() / "file", "x");
+    const fs::path captured = scratch() / "console.txt";
+    const Vkm::Test::Ended ended = Vkm::Test::inChild([&] {
+        // A file: the line must be written out before the stop.
+        if (!std::freopen(captured.string().c_str(), "w", stderr)) return;
+        Vkm::Log::open(scratch() / "file" / "run.log", "VKM-TESTS", Level::Info);
+        Vkm::Log::stopProgram();
+    });
+    CHECK(ended == Vkm::Test::Ended::Stopped);
+    CHECK(readText(captured).find("Cannot open") != std::string::npos);
 }
 
 TEST("a line written at exit, after the log's statics would be destroyed, still reaches the file") {

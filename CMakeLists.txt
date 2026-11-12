@@ -24,6 +24,12 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
 
+# One switch for every VKM_ASSERT: on, the target carries it to each file that links the library, whose asserts then run whatever the build type; off, each file's NDEBUG decides.
+option(VKM_LOG_ASSERTS "Keep VKM_ASSERT on in every file that links vkm_log, whatever the build type" OFF)
+if(VKM_LOG_ASSERTS)
+    target_compile_definitions(${PROJECT_NAME} PUBLIC VKM_LOG_ASSERTS)
+endif()
+
 # The log's writer is a thread, which runs the library's code to the process's end: on Linux the library is never unloaded, as on Windows it pins itself.
 find_package(Threads REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE Threads::Threads)
