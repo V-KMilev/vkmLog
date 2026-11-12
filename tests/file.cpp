@@ -15,6 +15,7 @@
     #include <unistd.h>
 #endif
 
+#include "vkm_log/assert.h"
 #include "vkm_log/log_file.h"
 #include "vkm_log/logger.h"
 
@@ -361,6 +362,19 @@ TEST("the program's own failed write to stderr does not count as the log's") {
     CHECK(readText(console).find("[INFO] a line the console takes") != std::string::npos);
     CHECK(readText(path).find("Cannot write to the console") == std::string::npos);
 #endif
+}
+
+TEST("with no file open, a line of the log's own is written before its call returns") {
+    Vkm::Test::writeText(scratch() / "file", "x");
+    const fs::path captured = scratch() / "console.txt";
+    const Vkm::Test::Ended ended = Vkm::Test::inChild([&] {
+        // A file, so the line must be written out before the stop.
+        if (!std::freopen(captured.string().c_str(), "w", stderr)) return;
+        Vkm::Log::open(scratch() / "file" / "run.log", "VKM-TESTS", Level::Info);
+        Vkm::Log::stopProgram();
+    });
+    CHECK(ended == Vkm::Test::Ended::Stopped);
+    CHECK(readText(captured).find("Cannot open") != std::string::npos);
 }
 
 TEST("log lines go to stderr and never to stdout") {

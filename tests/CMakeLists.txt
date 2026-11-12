@@ -36,9 +36,24 @@ vkm_test_includes("vkm_log: every file includes only headers that it is allowed 
     ALLOW
         "pthread.h|sched.h|signal.h|windows.h|corecrt_startup.h in logger.cpp"
 )
-vkm_log_add_test("vkm_log: a log call that does not fit its format, or a category spelled like a level, does not compile"
+# A cross build's toolchain file alone names the target. A native build's is not passed on, because it looks for the compiler with values that only that build knows.
+set(_vkm_log_cross_toolchain "")
+if(CMAKE_CROSSCOMPILING)
+    set(_vkm_log_cross_toolchain ${CMAKE_TOOLCHAIN_FILE})
+endif()
+vkm_log_add_test("vkm_log: VKM_LOG_ASSERTS turns asserts on or off in every file that links the library"
+    ${CMAKE_COMMAND} -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/asserts "-DGENERATOR=${CMAKE_GENERATOR}"
+        -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -DCXX=${CMAKE_CXX_COMPILER} -DTOOLCHAIN=${_vkm_log_cross_toolchain}
+        -DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR} -DSUFFIX=${CMAKE_EXECUTABLE_SUFFIX} -DBREAKS=${WIN32} -P ${CMAKE_CURRENT_SOURCE_DIR}/asserts.cmake
+)
+vkm_log_add_test("vkm_log: a wrong log call, assert or guard does not compile"
     ${CMAKE_COMMAND} -DCXX=${CMAKE_CXX_COMPILER} -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
         -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixture/formats.cpp -P ${CMAKE_CURRENT_SOURCE_DIR}/format.cmake
+)
+
+vkm_log_add_test("vkm_log: the compiler can see that a refused guard skips the code behind it"
+    ${CMAKE_CXX_COMPILER} -std=c++17 -O3 -DNDEBUG -Wall -Wextra -Werror -I ${PROJECT_SOURCE_DIR}
+        -c ${CMAKE_CURRENT_SOURCE_DIR}/fixture/guarded.cpp -o ${CMAKE_CURRENT_BINARY_DIR}/guarded.o
 )
 
 # A program of its own, because on Windows the suite has no child process to end.
