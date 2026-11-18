@@ -52,7 +52,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
 endif()
 target_compile_options(${PROJECT_NAME} PRIVATE ${_vkm_log_warnings})
 
-# The suite (tests/), on vkmTest, for a consumer that asks for it.
+# The suite (tests/), on vkmTest: ci/ asks for it, as a consumer may.
 option(VKM_LOG_BUILD_TESTS "Build the vkm_log test suite" OFF)
 if(VKM_LOG_BUILD_TESTS)
     enable_testing()
