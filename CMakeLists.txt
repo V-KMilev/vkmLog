@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28.0)
 
-project(vkm_log VERSION 0.0.6 LANGUAGES CXX)
+project(vkm_log VERSION 1.0.0 LANGUAGES CXX)
 
 # Not an MSVC-style driver either: clang-cl is Clang, but reads -Wall as every warning there is.
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$" OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
