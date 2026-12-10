@@ -1,0 +1,172 @@
+# vkmLog built alone and its suite run, in each row below: ci/CMakeLists.txt is the consumer, which adds vkm_test first, as its README asks. A warning in the library or its suite fails the run. Run by hand (Actions > CI > Run workflow); a version tag runs it too, then publishes the tag's GitHub release, its notes the tag's CHANGELOG.md section, or stops where that section is missing or empty.
+# The rows are the same in every vkm library. Each builds C++17 alone, the standard the engine builds the libraries in, with the compiler, CMake and Ninja the engine pins, which ci/toolchain.json copies: what passes here is what the engine builds. On Linux (Ubuntu 22.04, as the engine's CI, for its older glibc) and on Windows: GCC and Clang, and each again with the library's asserts off where it has any, as a consumer's release build has them. Then the extras a library needs, named alike in every library: GCC TSan and Clang TSan, on Linux alone, as neither compiler has ThreadSanitizer for Windows; GCC and Clang x86-64-v3, and GCC and Clang Debug, on both systems; Shared GLFW, on Linux. The pinned CMake is of the release the library's cmake_minimum_required names, so every row tests it.
+name: CI
+run-name: ${{ github.ref_type == 'tag' && format('Release {0}', github.ref_name) || format('CI {0}', github.ref_name) }}
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+# A newer run for the same ref (branch, tag or pull request) makes the running one moot.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.label }} (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # GCC and Clang under ThreadSanitizer, on Linux: the log's writer is a thread of its own.
+        include:
+          - { os: linux,   runner: ubuntu-22.04, label: GCC,               compiler: gcc,   build: Release, asserts: ON }
+          - { os: linux,   runner: ubuntu-22.04, label: Clang,             compiler: clang, build: Release, asserts: ON }
+          - { os: linux,   runner: ubuntu-22.04, label: GCC asserts off,   compiler: gcc,   build: Release, asserts: OFF }
+          - { os: linux,   runner: ubuntu-22.04, label: Clang asserts off, compiler: clang, build: Release, asserts: OFF }
+          - { os: linux,   runner: ubuntu-22.04, label: GCC TSan,          compiler: gcc,   build: Debug,   asserts: ON,  sanitize: thread }
+          - { os: linux,   runner: ubuntu-22.04, label: Clang TSan,        compiler: clang, build: Debug,   asserts: ON,  sanitize: thread }
+          - { os: windows, runner: windows-2022, label: GCC,               compiler: gcc,   build: Release, asserts: ON }
+          - { os: windows, runner: windows-2022, label: Clang,             compiler: clang, build: Release, asserts: ON }
+          - { os: windows, runner: windows-2022, label: GCC asserts off,   compiler: gcc,   build: Release, asserts: OFF }
+          - { os: windows, runner: windows-2022, label: Clang asserts off, compiler: clang, build: Release, asserts: OFF }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The tree's bytes as they are on Linux.
+      - name: Keep line endings
+        if: matrix.os == 'windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      # The compiler, CMake and Ninja that ci/toolchain.json pins, a copy of the engine's: each downloaded, checked against its SHA-256, unpacked and put first on the path, the compiler named in CC and CXX. Linux's Clang compiles against the pinned GCC's library, newer than the system's, which a program finds through LD_LIBRARY_PATH.
+      - name: Toolchain
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} - <<'TOOLCHAIN'
+          import hashlib, json, os, socket, subprocess, sys, tarfile, time, urllib.request, zipfile
+          from pathlib import Path
+
+          pins = json.loads(Path("ci/toolchain.json").read_text())["windows-x64" if os.name == "nt" else "linux-x64"]
+          tools = Path(os.environ["RUNNER_TEMP"]) / "tools"
+          socket.setdefaulttimeout(60)
+
+          def ready(name):
+              pin = pins[name]
+              home = tools / f"{name}-{pin['version']}"
+              if not home.is_dir():
+                  tools.mkdir(parents=True, exist_ok=True)
+                  archive = tools / pin["url"].rsplit("/", 1)[-1]
+                  for attempt in range(4):
+                      try:
+                          urllib.request.urlretrieve(pin["url"], archive)
+                          break
+                      except OSError as e:
+                          if attempt == 3:
+                              sys.exit(f"{pin['url']}: {e}")
+                          time.sleep(10 << attempt)
+                  digest = hashlib.sha256()
+                  with open(archive, "rb") as f:
+                      for chunk in iter(lambda: f.read(1 << 20), b""):
+                          digest.update(chunk)
+                  if digest.hexdigest() != pin["sha256"]:
+                      sys.exit(f"{archive.name} has SHA-256 {digest.hexdigest()}, not the {pin['sha256']} ci/toolchain.json pins")
+                  unpacked = tools / f"{name}.unpacked"
+                  if archive.suffix == ".zip":
+                      with zipfile.ZipFile(archive) as z:
+                          z.extractall(unpacked)
+                  else:
+                      with tarfile.open(archive) as t:
+                          t.extractall(unpacked, **({"filter": "tar"} if hasattr(tarfile, "tar_filter") else {}))
+                  archive.unlink()
+                  # An archive that holds one folder is that folder.
+                  entries = list(unpacked.iterdir())
+                  if len(entries) == 1 and entries[0].is_dir():
+                      entries[0].rename(home)
+                      unpacked.rmdir()
+                  else:
+                      unpacked.rename(home)
+                  # A zip keeps no executable bits.
+                  if os.name != "nt":
+                      for f in (home / pin["bin"]).iterdir():
+                          if f.is_file():
+                              f.chmod(f.stat().st_mode | 0o111)
+              return home
+
+          compiler = os.environ["COMPILER"]
+          bins = [ready(name) / pins[name]["bin"] for name in (compiler, "cmake", "ninja")]
+          exe = ".exe" if os.name == "nt" else ""
+          cc, cxx = (bins[0] / (driver + exe) for driver in {"gcc": ("gcc", "g++"), "clang": ("clang", "clang++")}[compiler])
+          env = [f"CC={cc.as_posix()}", f"CXX={cxx.as_posix()}"]
+          library = pins[compiler].get("libstdcxx")
+          if library:
+              # A Clang that compiles against the pinned GCC's library, through a config file beside each driver, which Clang reads itself.
+              install = next((ready(library) / "lib" / "gcc").glob(f"*/{pins[library]['version']}"))
+              for driver in (cc, cxx):
+                  driver.with_name(driver.name + ".cfg").write_text(f"--gcc-install-dir={install.as_posix()}\n")
+          if os.name != "nt":
+              # The pinned C++ library is newer than the system's: a program finds it here.
+              found = Path(subprocess.run([cxx, "-print-file-name=libstdc++.so.6"], capture_output=True, text=True, check=True).stdout.strip())
+              if not found.is_file():
+                  sys.exit(f"{cxx.name} names no libstdc++.so.6 of its own")
+              env.append(f"LD_LIBRARY_PATH={found.resolve().parent}")
+          with open(os.environ["GITHUB_PATH"], "a") as f:
+              f.write("".join(f"{b}\n" for b in bins))
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write("".join(f"{line}\n" for line in env))
+          TOOLCHAIN
+
+      - name: Build
+        env:
+          SANITIZE: ${{ matrix.sanitize && format('-fsanitize={0}', matrix.sanitize) || '' }}
+        run: |
+          cmake -S ci -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build }} -DVKM_LOG_ASSERTS=${{ matrix.asserts }} \
+            ${SANITIZE:+-DCMAKE_CXX_FLAGS=$SANITIZE -DCMAKE_EXE_LINKER_FLAGS=$SANITIZE -DCMAKE_SHARED_LINKER_FLAGS=$SANITIZE}
+          cmake --build build
+
+      # Each test is a process of its own; one that stops answering is ended at its own limit. ThreadSanitizer maps its shadow memory at fixed addresses, which a kernel's address randomization may hand out first: setarch -R turns it off for the suite. The compiler's folder goes first on the path, as bash spells it: on Windows Git's bash puts its own folders first, with an older C++ runtime that a test program would load before its compiler's.
+      - name: Test
+        timeout-minutes: 15
+        run: PATH="$(cd "${CXX%/*}" && pwd):$PATH" ${{ matrix.sanitize && 'setarch -R' || '' }} ctest --test-dir build --output-on-failure --timeout 300
+
+  release:
+    name: Release
+    needs: test
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Notes from the changelog
+        run: |
+          version="${TAG#v}"
+          awk -v v="$version" '$0 == "## " v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "No release for $TAG: CHANGELOG.md has nothing under the heading '## $version'." >&2
+            exit 1
+          fi
+
+      # A rerun puts the notes on the release the first run made.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" --title "vkmLog ${TAG#v}" --notes-file notes.md
+          fi
