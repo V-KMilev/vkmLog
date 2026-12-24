@@ -101,7 +101,7 @@ Then `add_subdirectory` it and link `vkm_log`. It needs no other target. Include
 #include "vkm_log/logger.h"
 ```
 
-The library is shared, so that a process has one log. It is [never unloaded](docs/how-it-works.md#the-library-is-never-unloaded).
+The library is shared, so that a process has one log. It is [never unloaded](docs/how-it-works.md#the-library-is-never-unloaded). On Windows, set `CMAKE_RUNTIME_OUTPUT_DIRECTORY` before you add it, so that its DLL lies beside your program, where Windows looks for it.
 
 **Requirements:** C++17 and CMake 3.28, with GCC 15.2 or Clang 21.1.8, the versions that CI builds with (`ci/toolchain.json`), on Linux or Windows. The compiler must run as `g++` or `clang++`; clang-cl is refused.
 
