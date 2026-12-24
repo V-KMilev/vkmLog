@@ -27,7 +27,7 @@ A frame may log. The budget of a line below `Error` is 10 microseconds of a runn
 | A line written by its call (above)                                                 | Writing it                                                                 |
 | Any line, while another thread opens or closes the file, forks or ends the program | The wait for the file to open, or for the writer to write what it has      |
 
-**A line below `Error` takes nothing from the heap** in a steady run, when its message is under 512 bytes. The one exception is the line that first fills the queue in a stall, which happens at most twice in a run.
+**A line below `Error` takes nothing from the heap** in a steady run, when its message is under 512 bytes. In a stall two calls take some: the one that first fills the queue, at most twice in a run, and the one that finds it full and has the log say so, once for a file.
 
 **The writer does not push a caller off its processor.** On Linux it is a batch thread (`SCHED_BATCH`), and waking one preempts no running thread, except one of the idle policy (`SCHED_IDLE`). So any other caller keeps its processor, even when the writer is to run on the same one. The writer keeps the idle policy where the thread that started it has it and may not leave it.
 
