@@ -46,7 +46,7 @@ void flush();
  *
  * It takes no lock, allocates nothing, and waits CRASH_WAIT at most. Call it first in a signal handler or an unhandled-exception filter. The handler itself must not call write(), which takes the lock.
  *
- * @return True when the lines were written, or when there were none. False when the crash came inside a log call or on the writer's own thread, or when the disk took longer than CRASH_WAIT.
+ * @return True when the lines were written, or when there were none. False when the crash came while a log call held the lock, or on the writer's own thread, or when the disk took longer than CRASH_WAIT.
  */
 bool flushAtCrash();
 
