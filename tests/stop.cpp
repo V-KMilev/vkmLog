@@ -8,7 +8,6 @@
 #define VKM_LOG_CATEGORY "CHECKS"
 
 #include <cstdio>
-#include <cwchar>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -23,52 +22,39 @@
 using Vkm::Test::Ended;
 using Vkm::Test::inChild;
 
-TEST("a false VKM_ASSERT logs one FATAL line that says where and why, then stops the program") {
-    const std::filesystem::path path = Vkm::Test::scratch() / "test.log";
-    const int line = __LINE__ + 3;
-    const Ended ended = inChild([&] {
-        Vkm::Log::open(path, "VKM-TESTS", Vkm::Log::Level::Info);
-        VKM_ASSERT(1 + 1 == 3, "fmt %d", 1);
-        Vkm::Log::write(Vkm::Log::Level::Info, nullptr, nullptr, "went on");
-    });
-    CHECK(ended == Ended::Stopped);
+TEST("a failed check logs one FATAL line that says where and why, then stops the program") {
+    struct Row {
+        const char* check;
+        int         line;
+        void      (*fail)();
+    };
+    const Row rows[] = {
+        {"assert", __LINE__, [] { VKM_ASSERT(1 + 1 == 3, "fmt %d", 1); }},
+        {"guard",  __LINE__, [] { static_cast<void>(VKM_GUARD(1 + 1 == 3, "fmt %d", 1)); }},
+    };
+    for (const Row& row : rows) {
+        std::printf("  %s\n", row.check);
+        const std::filesystem::path path = Vkm::Test::scratch() / row.check;
+        // The line is logged even at the highest level.
+        const Ended ended = inChild([&] {
+            Vkm::Log::open(path, "VKM-TESTS", Vkm::Log::Level::Fatal);
+            row.fail();
+        });
+        CHECK(ended == Ended::Stopped);
 
-    const std::string text = Vkm::Test::readText(path);
-    REQUIRE(!text.empty());
-    CHECK(text.find('\n') == text.size() - 1);
-    const auto logged = Vkm::Log::parseLine(std::string_view(text).substr(0, text.size() - 1));
-    REQUIRE(logged.has_value());
-    CHECK(logged->level == Vkm::Log::Level::Fatal);
-    const std::string message(logged->message);
-    CHECK(message.find(std::string(__FILE__) + ":" + std::to_string(line)) != std::string::npos);
-    CHECK(message.find("1 + 1 == 3") != std::string::npos);
-    CHECK(message.find("fmt 1") != std::string::npos);
-}
-
-TEST("a false VKM_ASSERT is logged whatever the level is") {
-    const std::filesystem::path path = Vkm::Test::scratch() / "test.log";
-    const Ended ended = inChild([&] {
-        Vkm::Log::open(path, "VKM-TESTS", Vkm::Log::Level::Fatal);
-        VKM_ASSERT(false, "heard at the highest level");
-    });
-    CHECK(ended == Ended::Stopped);
-    CHECK(Vkm::Test::readText(path).find("heard at the highest level") != std::string::npos);
-}
-
-TEST("a false VKM_ASSERT logs with the suffix and category of the code that asserted") {
-    const std::filesystem::path path = Vkm::Test::scratch() / "test.log";
-    const Ended ended = inChild([&] {
-        Vkm::Log::open(path, "VKM-TESTS", Vkm::Log::Level::Info);
-        VKM_ASSERT(false, "whose");
-    });
-    CHECK(ended == Ended::Stopped);
-
-    const std::string text = Vkm::Test::readText(path);
-    REQUIRE(!text.empty());
-    const auto logged = Vkm::Log::parseLine(std::string_view(text).substr(0, text.size() - 1));
-    REQUIRE(logged.has_value());
-    CHECK(logged->suffix == "VKM-CALLER");
-    CHECK(logged->category == "CHECKS");
+        const std::string text = Vkm::Test::readText(path);
+        REQUIRE(!text.empty());
+        CHECK(text.find('\n') == text.size() - 1);
+        const auto logged = Vkm::Log::parseLine(std::string_view(text).substr(0, text.size() - 1));
+        REQUIRE(logged.has_value());
+        CHECK(logged->level == Vkm::Log::Level::Fatal);
+        CHECK(logged->suffix == "VKM-CALLER");
+        CHECK(logged->category == "CHECKS");
+        const std::string message(logged->message);
+        CHECK(message.find(std::string(__FILE__) + ":" + std::to_string(row.line)) != std::string::npos);
+        CHECK(message.find("1 + 1 == 3") != std::string::npos);
+        CHECK(message.find("fmt 1") != std::string::npos);
+    }
 }
 
 TEST("a false VKM_ASSERT before open() stops the program and logs to the console") {
@@ -82,27 +68,4 @@ TEST("a false VKM_ASSERT before open() stops the program and logs to the console
     CHECK(text.find("VKM ASSERT Failed!") != std::string::npos);
     CHECK(text.find("1 + 1 == 3") != std::string::npos);
     CHECK(text.find("before open") != std::string::npos);
-}
-
-TEST("a false VKM_GUARD stops the program like VKM_ASSERT where asserts run") {
-    const std::filesystem::path path = Vkm::Test::scratch() / "test.log";
-    const int line = __LINE__ + 3;
-    const Ended ended = inChild([&] {
-        Vkm::Log::open(path, "VKM-TESTS", Vkm::Log::Level::Info);
-        if (!VKM_GUARD(1 + 1 == 3, "fmt %d", 1)) Vkm::Log::write(Vkm::Log::Level::Info, nullptr, nullptr, "went on");
-    });
-    CHECK(ended == Ended::Stopped);
-
-    const std::string text = Vkm::Test::readText(path);
-    REQUIRE(!text.empty());
-    CHECK(text.find('\n') == text.size() - 1);
-    const auto logged = Vkm::Log::parseLine(std::string_view(text).substr(0, text.size() - 1));
-    REQUIRE(logged.has_value());
-    CHECK(logged->level == Vkm::Log::Level::Fatal);
-    CHECK(logged->suffix == "VKM-CALLER");
-    CHECK(logged->category == "CHECKS");
-    const std::string message(logged->message);
-    CHECK(message.find(std::string(__FILE__) + ":" + std::to_string(line)) != std::string::npos);
-    CHECK(message.find("1 + 1 == 3") != std::string::npos);
-    CHECK(message.find("fmt 1") != std::string::npos);
 }

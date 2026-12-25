@@ -6,8 +6,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <ctime>
-#include <cwchar>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -89,40 +89,42 @@ std::string stampNow() {
 
 } // namespace
 
-TEST("a line logged at each level parses back to that level") {
-    const std::filesystem::path path = openLog();
-    for (int i = 0; i < static_cast<int>(Level::Count); ++i) {
-        Vkm::Log::write(static_cast<Level>(i), nullptr, nullptr, "level %d", i);
-    }
-
-    const std::vector<std::string> lines = linesOf(path);
-    REQUIRE(lines.size() == static_cast<size_t>(Level::Count));
-    for (int i = 0; i < static_cast<int>(Level::Count); ++i) {
-        const auto line = parseLine(lines[i]);
-        REQUIRE(line.has_value());
-        CHECK(line->level == static_cast<Level>(i));
-        CHECK(line->message == "level " + std::to_string(i));
-    }
-}
-
 TEST("parseLine() gives back every part of a line as it was logged") {
+    struct Row {
+        Level       level;
+        const char* suffix;
+        const char* category;
+        const char* readSuffix;
+        const char* readCategory;
+    };
+    constexpr Row rows[] = {
+        {Level::Debug,   nullptr,     "AUDIO", "VKM-TESTS", "AUDIO"},
+        {Level::Info,    nullptr,     nullptr, "VKM-TESTS", ""},
+        {Level::Warning, "",          "",      "VKM-TESTS", ""},
+        {Level::Error,   "VKM-OTHER", nullptr, "VKM-OTHER", ""},
+        {Level::Fatal,   "VKM-OTHER", "NET",   "VKM-OTHER", "NET"},
+    };
+    static_assert(std::size(rows) == static_cast<size_t>(Level::Count), "a row for each level");
+
     const std::filesystem::path path = openLog();
     const std::string before = stampNow();
-    Vkm::Log::write(Level::Warning, nullptr, "AUDIO", "%d voices of %s, %zu held", 3, "eight", size_t{2});
+    for (const Row& row : rows) {
+        Vkm::Log::write(row.level, row.suffix, row.category, "%d voices of %s, %zu held", 3, "eight", size_t{2});
+    }
     const std::string after = stampNow();
 
     const std::vector<std::string> lines = linesOf(path);
-    REQUIRE(lines.size() == 1u);
-    const auto line = parseLine(lines[0]);
-    REQUIRE(line.has_value());
-    CHECK(line->suffix == "VKM-TESTS");
-    CHECK(line->category == "AUDIO");
-    CHECK(line->level == Level::Warning);
-    CHECK(line->message == "3 voices of eight, 2 held");
-
-    CHECK(isStamp(line->time));
-    CHECK(before <= line->time);
-    CHECK(line->time <= after);
+    REQUIRE(lines.size() == std::size(rows));
+    for (size_t i = 0; i < std::size(rows); ++i) {
+        const Vkm::Log::Line line = parsed(lines[i]);
+        CHECK(line.level == rows[i].level);
+        CHECK(line.suffix == rows[i].readSuffix);
+        CHECK(line.category == rows[i].readCategory);
+        CHECK(line.message == "3 voices of eight, 2 held");
+        CHECK(isStamp(line.time));
+        CHECK(before <= line.time);
+        CHECK(line.time <= after);
+    }
 }
 
 TEST("each line has the time of its own call") {
@@ -140,73 +142,40 @@ TEST("each line has the time of its own call") {
     CHECK(parsed(lines[1]).time <= after);
 }
 
-TEST("a line logged without a category reads back without one") {
+TEST("parseLine() reads a level only in its place, and refuses text without one") {
+    struct Row {
+        const char* category;
+        Level       level;
+        const char* message;
+    };
+    constexpr Row rows[] = {
+        {"",     Level::Info,  "a [held] line"},
+        {"",     Level::Debug, "[x] in the text"},
+        {"",     Level::Info,  "[ERROR] was the word"},
+        {"CORE", Level::Info,  "[FATAL] [WARNING] quoted"},
+        {"CORE", Level::Info,  ""},
+    };
     const std::filesystem::path path = openLog();
-    Vkm::Log::write(Level::Info, nullptr, nullptr, "by null");
-    Vkm::Log::write(Level::Info, nullptr, "", "by empty");
+    for (const Row& row : rows) Vkm::Log::write(row.level, nullptr, row.category, "%s", row.message);
 
     const std::vector<std::string> lines = linesOf(path);
-    REQUIRE(lines.size() == 2u);
-    for (const std::string& text : lines) {
-        const auto line = parseLine(text);
-        REQUIRE(line.has_value());
-        CHECK(line->category.empty());
-        CHECK(line->level == Level::Info);
-        CHECK(line->suffix == "VKM-TESTS");
+    REQUIRE(lines.size() == std::size(rows));
+    for (size_t i = 0; i < std::size(rows); ++i) {
+        // Another tool may have ended the line in a carriage return too.
+        for (const std::string& text : {lines[i], lines[i] + "\r"}) {
+            const Vkm::Log::Line line = parsed(text);
+            CHECK(line.message == rows[i].message);
+            CHECK(line.level == rows[i].level);
+            CHECK(line.category == rows[i].category);
+        }
     }
-    CHECK(parsed(lines[0]).message == "by null");
-    CHECK(parsed(lines[1]).message == "by empty");
-}
 
-TEST("a line has the suffix that its call names, or else the one given to open()") {
-    const std::filesystem::path path = openLog();
-    Vkm::Log::write(Level::Info, "VKM-OTHER", "NET", "named");
-    Vkm::Log::write(Level::Info, nullptr, "NET", "null");
-    Vkm::Log::write(Level::Info, "", "NET", "empty");
-
-    const std::vector<std::string> lines = linesOf(path);
-    REQUIRE(lines.size() == 3u);
-    CHECK(parsed(lines[0]).suffix == "VKM-OTHER");
-    CHECK(parsed(lines[1]).suffix == "VKM-TESTS");
-    CHECK(parsed(lines[2]).suffix == "VKM-TESTS");
-    CHECK(parsed(lines[0]).category == "NET");
-}
-
-TEST("brackets in a message do not change how its line is read") {
-    const std::filesystem::path path = openLog();
-    Vkm::Log::write(Level::Info, nullptr, nullptr, "a [held] line %d", 7);
-    Vkm::Log::write(Level::Debug, nullptr, nullptr, "[x] in the text");
-    Vkm::Log::write(Level::Info, nullptr, nullptr, "[ERROR] was the word");
-    Vkm::Log::write(Level::Info, nullptr, "CORE", "[FATAL] [WARNING] quoted");
-
-    const std::vector<std::string> lines = linesOf(path);
-    REQUIRE(lines.size() == 4u);
-    CHECK(parsed(lines[0]).message == "a [held] line 7");
-    CHECK(parsed(lines[1]).message == "[x] in the text");
-    CHECK(parsed(lines[1]).level == Level::Debug);
-    CHECK(parsed(lines[2]).level == Level::Info);
-    CHECK(parsed(lines[2]).message == "[ERROR] was the word");
-    CHECK(parsed(lines[2]).category.empty());
-    CHECK(parsed(lines[3]).level == Level::Info);
-    CHECK(parsed(lines[3]).category == "CORE");
-    CHECK(parsed(lines[3]).message == "[FATAL] [WARNING] quoted");
-
-    const auto quoted = parseLine("[t] [S] [INFO] [ERROR] was the word");
-    REQUIRE(quoted.has_value());
-    CHECK(quoted->level == Level::Info);
-    CHECK(quoted->message == "[ERROR] was the word");
-}
-
-TEST("an empty message reads back empty") {
-    const std::filesystem::path path = openLog();
-    Vkm::Log::write(Level::Info, nullptr, "CORE", "%s", "");
-
-    const std::vector<std::string> lines = linesOf(path);
-    REQUIRE(lines.size() == 1u);
-    const auto line = parseLine(lines[0]);
-    REQUIRE(line.has_value());
-    CHECK(line->message.empty());
-    CHECK(line->category == "CORE");
+    CHECK(!parseLine("plain words").has_value());
+    CHECK(!parseLine("[t] [S] message").has_value());
+    CHECK(!parseLine("[t] [S] [C] message").has_value());
+    CHECK(!parseLine("[t] [S] [C] [X] message").has_value());
+    CHECK(!parseLine("[t] [S").has_value());
+    CHECK(!parseLine("").has_value());
 }
 
 TEST("a message of several lines becomes several log lines with the same time, category and level") {
@@ -304,23 +273,4 @@ TEST("opening and closing the file while other threads log leaves every line who
     });
     CHECK(static_cast<size_t>(whole + waitedLines(lines)) == lines.size());
     CHECK(Vkm::Log::filePath() == path);
-}
-
-TEST("parseLine() drops a carriage return at the end of a line") {
-    const auto line = parseLine("[2026-01-02 03:04:05.006] [S] [CAT] [ERROR] the message\r");
-    REQUIRE(line.has_value());
-    CHECK(line->message == "the message");
-
-    const auto empty = parseLine("[2026-01-02 03:04:05.006] [S] [CAT] [ERROR] \r");
-    REQUIRE(empty.has_value());
-    CHECK(empty->message.empty());
-}
-
-TEST("parseLine() refuses text that has no level in its place") {
-    CHECK(!parseLine("plain words").has_value());
-    CHECK(!parseLine("[t] [S] message").has_value());
-    CHECK(!parseLine("[t] [S] [C] message").has_value());
-    CHECK(!parseLine("[t] [S] [C] [X] message").has_value());
-    CHECK(!parseLine("[t] [S").has_value());
-    CHECK(!parseLine("").has_value());
 }

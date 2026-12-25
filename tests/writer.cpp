@@ -221,62 +221,45 @@ TEST("a call that logs below Error does not wait for the file") {
 #endif
 }
 
-TEST("a call at Error returns only once its line and every line before it are written") {
+TEST("a call at Error, and flush(), return only once every line so far is written") {
 #if defined(_WIN32)
     Vkm::Test::skip("no FIFO, a file that takes nothing until it is read");
 #else
-    const fs::path path = scratch() / "stuck.log";
-    const int reader    = makeStuck(path);
-    REQUIRE(Vkm::Log::open(path, "VKM-TESTS", Level::Info));
-    logWall(" first");
+    struct Row {
+        const char* call;
+        void      (*logLast)();
+    };
+    const Row rows[] = {
+        {"error", [] { Vkm::Log::write(Level::Error, nullptr, nullptr, "%s last", wall().c_str()); }},
+        {"flush", [] {
+            Vkm::Log::write(Level::Info, nullptr, nullptr, "%s last", wall().c_str());
+            Vkm::Log::flush();
+        }},
+    };
+    for (const Row& row : rows) {
+        std::printf("  %s\n", row.call);
+        const fs::path path = scratch() / row.call;
+        const int reader    = makeStuck(path);
+        REQUIRE(Vkm::Log::open(path, "VKM-TESTS", Level::Info));
+        logWall(" first");
 
-    std::atomic<bool> returned{false};
-    std::thread caller([&returned] {
-        Vkm::Log::write(Level::Error, nullptr, nullptr, "%s the error", wall().c_str());
-        returned = true;
-    });
-    // The writer is held on the first line, and once that is read, on the error's line.
-    WAIT_FOR(atRest());
-    CHECK(!returned);
-    std::string text = readUntil(reader, " first\n");
-    WAIT_FOR(atRest());
-    CHECK(!returned);
-    text += readUntil(reader, " the error\n");
-    caller.join();
-    const size_t error = text.find("[ERROR] ");
-    REQUIRE(text.find(" the error\n", error) != std::string::npos);
-    CHECK(text.find(" first\n") < error);
-    close(reader);
-#endif
-}
-
-TEST("flush() returns only once every line before it is written") {
-#if defined(_WIN32)
-    Vkm::Test::skip("no FIFO, a file that takes nothing until it is read");
-#else
-    const fs::path path = scratch() / "stuck.log";
-    const int reader    = makeStuck(path);
-    REQUIRE(Vkm::Log::open(path, "VKM-TESTS", Level::Info));
-    logWall(" first");
-    Vkm::Log::write(Level::Info, nullptr, nullptr, "%s second", wall().c_str());
-
-    std::atomic<bool> returned{false};
-    std::thread caller([&returned] {
-        Vkm::Log::flush();
-        returned = true;
-    });
-    // The writer is held on the first line, and once that is read, on the second.
-    WAIT_FOR(atRest());
-    CHECK(!returned);
-    std::string text = readUntil(reader, " first\n");
-    WAIT_FOR(atRest());
-    CHECK(!returned);
-    text += readUntil(reader, " second\n");
-    caller.join();
-    const size_t second = text.find(" second\n");
-    REQUIRE(second != std::string::npos);
-    CHECK(text.find(" first\n") < second);
-    close(reader);
+        std::atomic<bool> returned{false};
+        std::thread caller([&] {
+            row.logLast();
+            returned = true;
+        });
+        // The writer is held on the first line, and once that is read, on the last.
+        WAIT_FOR(atRest());
+        CHECK(!returned);
+        std::string text = readUntil(reader, " first\n");
+        WAIT_FOR(atRest());
+        CHECK(!returned);
+        text += readUntil(reader, " last\n");
+        caller.join();
+        CHECK(text.find(" first\n") < text.find(" last\n"));
+        Vkm::Log::close();
+        close(reader);
+    }
 #endif
 }
 
