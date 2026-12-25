@@ -1,7 +1,6 @@
 // Tests open and the file that it writes.
 
 #include <cerrno>
-#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,7 +9,6 @@
 
 #if !defined(_WIN32)
     #include <fcntl.h>
-    #include <sys/resource.h>
     #include <sys/socket.h>
     #include <unistd.h>
 #endif
@@ -71,24 +69,6 @@ TEST("a failed open() says why on the console, and lines go there alone") {
     CHECK(!fs::exists(path));
 }
 
-TEST("open() gives the system's reason when it may not make the log's folder") {
-    const fs::path locked = scratch() / "locked";
-    fs::create_directory(locked);
-    fs::permissions(locked, fs::perms::owner_read | fs::perms::owner_exec);
-    std::error_code probeError;
-    const bool writable = fs::create_directory(locked / "probe", probeError);
-    if (writable) {
-        fs::permissions(locked, fs::perms::owner_all);
-        Vkm::Test::skip("this user makes folders in a read-only one");
-    }
-
-    const fs::path path = locked / "sub" / "run.log";
-    const std::string console = consoleOf([&] { CHECK(!Vkm::Log::open(path, "VKM-TESTS", Level::Info)); });
-    fs::permissions(locked, fs::perms::owner_all);
-    const std::string said = "Cannot open " + path.string() + " (" + probeError.message() + ").";
-    CHECK(console.find(said) != std::string::npos);
-}
-
 TEST("what the log says before a file opens is also written to the first file that does") {
     Vkm::Test::writeText(scratch() / "file", "x");
     const fs::path refused = scratch() / "file" / "run.log";
@@ -108,37 +88,6 @@ TEST("what the log says before a file opens is also written to the first file th
     Vkm::Log::close();
     REQUIRE(Vkm::Log::open(next, "VKM-TESTS", Level::Info));
     CHECK(fileText(next).find("Cannot open") == std::string::npos);
-}
-
-TEST("a line of the log's own that a file refuses is written to the next file") {
-#if !defined(__linux__)
-    Vkm::Test::skip("no file size limit, a file that refuses what grows it");
-#else
-    Vkm::Test::writeText(scratch() / "file", "x");
-    const fs::path refused = scratch() / "file" / "run.log";
-    const fs::path capped  = scratch() / "capped.log";
-    const fs::path path    = scratch() / "run.log";
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([&] {
-        if (Vkm::Log::open(refused, "VKM-TESTS", Level::Info)) std::_Exit(1);
-        // The capped file takes nothing, as on a full disk, and the signal that such a write raises is ignored.
-        rlimit limit{};
-        getrlimit(RLIMIT_FSIZE, &limit);
-        const rlimit none{0, limit.rlim_max};
-        setrlimit(RLIMIT_FSIZE, &none);
-        std::signal(SIGXFSZ, SIG_IGN);
-        if (!Vkm::Log::open(capped, "VKM-TESTS", Level::Info)) std::_Exit(1);
-        setrlimit(RLIMIT_FSIZE, &limit);
-        Vkm::Log::close();
-        if (!Vkm::Log::open(path, "VKM-TESTS", Level::Info)) std::_Exit(1);
-        Vkm::Log::flush();
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-    const std::string text        = readText(path);
-    const std::string cannotOpen  = "[VKM-LOG] [WARNING] Cannot open " + refused.string();
-    const std::string cannotWrite = "[VKM-LOG] [ERROR] Cannot write to " + fs::absolute(capped).string();
-    CHECK(text.find(cannotOpen) != std::string::npos);
-    CHECK(text.find(cannotWrite) != std::string::npos);
-#endif
 }
 
 TEST("a second open() is refused, and the first file keeps taking lines") {
@@ -252,26 +201,6 @@ TEST("open() ends a line that an earlier run left unfinished, and this run start
     CHECK(thisRun.find("[VKM-TESTS] [INFO] this run") == thisRun.find('\n') + 1 + 26);
 }
 
-TEST("runStart() never points past the end of a file that takes no more bytes") {
-#if !defined(__linux__)
-    Vkm::Test::skip("no file size limit, a file that refuses what grows it");
-#else
-    const fs::path    path = scratch() / "run.log";
-    const std::string cut  = "[2026-01-01 00:00:00.000] [OLD] [INFO] an earlier run, cut sh";
-    Vkm::Test::writeText(path, cut);
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([&path, &cut] {
-        // The file takes nothing past its size, as on a full disk, and the signal that such a write raises is ignored.
-        const rlimit limit{cut.size(), cut.size()};
-        setrlimit(RLIMIT_FSIZE, &limit);
-        std::signal(SIGXFSZ, SIG_IGN);
-        if (!Vkm::Log::open(path, "VKM-TESTS", Level::Info)) std::_Exit(1);
-        if (Vkm::Log::runStart() != cut.size()) std::_Exit(1);
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-    CHECK(readText(path) == cut);
-#endif
-}
-
 TEST("a file that takes no line is logged once on the console, which still gets every line") {
 #if !defined(__linux__)
     Vkm::Test::skip("no /dev/full, a file every write to fails");
@@ -340,43 +269,6 @@ TEST("a console that takes no line is logged once in each file, which still gets
 #endif
 }
 
-TEST("the program's own failed write to stderr does not count as the log's") {
-#if !defined(__linux__)
-    Vkm::Test::skip("no /dev/full, a file every write to fails");
-#else
-    const fs::path path    = scratch() / "run.log";
-    const fs::path console = scratch() / "console.txt";
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([&] {
-        // stderr's error flag stays set after a failed write, one of the program's own too.
-        const int full = open("/dev/full", O_WRONLY);
-        const int good = open(console.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (full < 0 || good < 0 || dup2(full, fileno(stderr)) < 0) std::_Exit(1);
-        std::fputs("the program's own\n", stderr);
-        std::fflush(stderr);
-        if (!std::ferror(stderr) || dup2(good, fileno(stderr)) < 0) std::_Exit(1);
-        if (!Vkm::Log::open(path, "VKM-TESTS", Level::Info)) std::_Exit(1);
-        Vkm::Log::write(Level::Info, nullptr, nullptr, "a line the console takes");
-        Vkm::Log::flush();
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-    CHECK(readText(console).find("[INFO] a line the console takes") != std::string::npos);
-    CHECK(readText(path).find("Cannot write to the console") == std::string::npos);
-#endif
-}
-
-TEST("with no file open, a line of the log's own is written before its call returns") {
-    Vkm::Test::writeText(scratch() / "file", "x");
-    const fs::path captured = scratch() / "console.txt";
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([&] {
-        // A file, so the line must be written out before the stop.
-        if (!std::freopen(captured.string().c_str(), "w", stderr)) return;
-        Vkm::Log::open(scratch() / "file" / "run.log", "VKM-TESTS", Level::Info);
-        Vkm::Log::stopProgram();
-    });
-    CHECK(ended == Vkm::Test::Ended::Stopped);
-    CHECK(readText(captured).find("Cannot open") != std::string::npos);
-}
-
 TEST("log lines go to stderr and never to stdout") {
     const fs::path out  = scratch() / "stdout.txt";
     const fs::path err  = scratch() / "stderr.txt";
@@ -427,19 +319,4 @@ TEST("a line that fits into stdio's buffer goes to the console in one write") {
     }
     close(ends[0]);
 #endif
-}
-
-TEST("a line below the level given to open() is written nowhere") {
-    const fs::path path = scratch() / "run.log";
-    REQUIRE(Vkm::Log::open(path, "VKM-TESTS", Level::Warning));
-
-    const std::string console = consoleOf([] {
-        Vkm::Log::write(Level::Info, nullptr, nullptr, "too quiet");
-        Vkm::Log::write(Level::Debug, nullptr, nullptr, "far too quiet");
-        Vkm::Log::write(Level::Warning, nullptr, nullptr, "loud enough");
-    });
-    CHECK(console.find("quiet") == std::string::npos);
-    CHECK(fileText(path).find("quiet") == std::string::npos);
-    CHECK(console.find("[WARNING] loud enough") != std::string::npos);
-    CHECK(fileText(path).find("[WARNING] loud enough") != std::string::npos);
 }

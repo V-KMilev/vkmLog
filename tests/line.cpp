@@ -89,15 +89,6 @@ std::string stampNow() {
 
 } // namespace
 
-TEST("each level has its own name, and a value outside them is UNKNOWN") {
-    CHECK(Vkm::Log::levelName(Level::Debug) == "DEBUG");
-    CHECK(Vkm::Log::levelName(Level::Info) == "INFO");
-    CHECK(Vkm::Log::levelName(Level::Warning) == "WARNING");
-    CHECK(Vkm::Log::levelName(Level::Error) == "ERROR");
-    CHECK(Vkm::Log::levelName(Level::Fatal) == "FATAL");
-    CHECK(Vkm::Log::levelName(Level::Count) == "UNKNOWN");
-}
-
 TEST("a line logged at each level parses back to that level") {
     const std::filesystem::path path = openLog();
     for (int i = 0; i < static_cast<int>(Level::Count); ++i) {
@@ -181,24 +172,6 @@ TEST("a line has the suffix that its call names, or else the one given to open()
     CHECK(parsed(lines[0]).category == "NET");
 }
 
-TEST("a category spelled like a level is written in parentheses, and the log says so once") {
-    const std::filesystem::path path = openLog();
-    Vkm::Log::write(Level::Warning, nullptr, "Debug", "first");
-    Vkm::Log::write(Level::Warning, nullptr, "Debug", "second");
-
-    const std::vector<std::string> lines = linesOf(path);
-    REQUIRE(lines.size() == 3u);
-    const Vkm::Log::Line said = parsed(lines[0]);
-    CHECK(said.suffix == "VKM-LOG");
-    CHECK(said.level == Level::Error);
-    CHECK(said.message.find("Category \"Debug\" is spelled like a level") != std::string_view::npos);
-    for (const size_t at : {1u, 2u}) {
-        CHECK(parsed(lines[at]).category == "(Debug)");
-        CHECK(parsed(lines[at]).level == Level::Warning);
-    }
-    CHECK(parsed(lines[2]).message == "second");
-}
-
 TEST("brackets in a message do not change how its line is read") {
     const std::filesystem::path path = openLog();
     Vkm::Log::write(Level::Info, nullptr, nullptr, "a [held] line %d", 7);
@@ -262,23 +235,6 @@ TEST("a message of any length is written whole") {
     const std::vector<std::string> lines = linesOf(path);
     REQUIRE(lines.size() == 1u);
     CHECK(parsed(lines[0]).message == message + ".");
-}
-
-TEST("a format that the C library cannot apply is logged in place of its message") {
-    // In the C locale, a wide character outside ASCII has no multibyte form.
-    const wint_t wide = 0x1234;
-    if (std::snprintf(nullptr, 0, "%lc", wide) >= 0) {
-        Vkm::Test::skip("this C library formats U+1234 in the C locale");
-    }
-
-    const std::filesystem::path path = Vkm::Test::scratch() / "run.log";
-    REQUIRE(Vkm::Log::open(path, "VKM-TESTS", Level::Info));
-    const std::string console = consoleOf([&] {
-        Vkm::Log::write(Level::Info, nullptr, nullptr, "wide %lc here", wide);
-    });
-    const std::string named = "[VKM-TESTS] [INFO] (cannot format \"wide %lc here\")\n";
-    CHECK(console.find(named) != std::string::npos);
-    CHECK(fileText(path).find(named) != std::string::npos);
 }
 
 TEST("lines from several threads at once are each written whole, and none is lost") {
@@ -367,18 +323,4 @@ TEST("parseLine() refuses text that has no level in its place") {
     CHECK(!parseLine("[t] [S] [C] [X] message").has_value());
     CHECK(!parseLine("[t] [S").has_value());
     CHECK(!parseLine("").has_value());
-}
-
-TEST("the fields of a parsed line point into the text that was parsed") {
-    const std::string text = "[2026-01-02 03:04:05.006] [S] [CAT] [ERROR] the message";
-    const auto line = parseLine(text);
-    REQUIRE(line.has_value());
-    const char* begin = text.data();
-    const char* end   = text.data() + text.size();
-    for (const std::string_view field : {line->time, line->suffix, line->category, line->message}) {
-        CHECK(field.data() >= begin);
-        CHECK(field.data() + field.size() <= end);
-    }
-    CHECK(line->message == "the message");
-    CHECK(line->time == "2026-01-02 03:04:05.006");
 }

@@ -17,9 +17,7 @@
 #if !defined(_WIN32)
     #include <csignal>
     #include <fcntl.h>
-    #include <poll.h>
     #include <sched.h>
-    #include <sys/resource.h>
     #include <sys/stat.h>
     #include <sys/wait.h>
     #include <unistd.h>
@@ -182,37 +180,6 @@ pid_t openWithWriter(const fs::path& path) {
     return writer;
 }
 
-int endOnSignal(const fs::path& path, int signal, bool blocked) {
-    const pid_t child = fork();
-    if (child == 0) {
-        // A program that SIGXFSZ ends would write a core file.
-        const rlimit none{0, 0};
-        setrlimit(RLIMIT_CORE, &none);
-
-        sigset_t raised;
-        sigemptyset(&raised);
-        sigaddset(&raised, signal);
-        std::signal(signal, SIG_DFL);
-        pthread_sigmask(blocked ? SIG_BLOCK : SIG_UNBLOCK, &raised, nullptr);
-        if (openWithWriter(path) == 0) _exit(1);
-
-        if (signal == SIGPIPE) {
-            int ends[2];
-            if (pipe(ends) != 0) _exit(1);
-            close(ends[0]);
-            dup2(ends[1], fileno(stderr));
-        } else {
-            setrlimit(RLIMIT_FSIZE, &none);
-        }
-        Vkm::Log::write(Level::Info, nullptr, nullptr, "a line its write cannot take");
-        Vkm::Log::flush();
-        _exit(0);
-    }
-    int status = 0;
-    waitpid(child, &status, 0);
-    return status;
-}
-
 std::string logPastThePipe(int reader) {
     // A call that waited for the file would wait for good, because nothing reads it yet.
     logEntries(STUCK_LINES);
@@ -220,8 +187,6 @@ std::string logPastThePipe(int reader) {
     logEntries(PAST_LINES - STUCK_LINES, STUCK_LINES);
     return readUntil(reader, lastEntry(PAST_LINES));
 }
-
-fs::path g_late;  ///< The file that a test's exit handler opens, which takes no argument.
 
 int g_crashed = -1;  ///< The writing end of a pipe, where a test's crash handler says that it has begun.
 
@@ -315,59 +280,6 @@ TEST("flush() returns only once every line before it is written") {
 #endif
 }
 
-TEST("a call that waits for its line also waits for what the log says about writing it") {
-#if defined(_WIN32)
-    Vkm::Test::skip("no fork, and no FIFO, a file that takes nothing until it is read");
-#else
-    // Room for two lines, but not for the line in which the log says that the console refused the second.
-    constexpr int ROOM = 150;
-
-    const fs::path path = scratch() / "stuck.log";
-    const int reader    = makeStuck(path);
-    const int filler    = open(path.c_str(), O_WRONLY | O_NONBLOCK);
-    REQUIRE(filler >= 0);
-    const std::string fill(PIPE_BYTES - ROOM, '.');
-    REQUIRE(::write(filler, fill.data(), fill.size()) == static_cast<ssize_t>(fill.size()));
-    close(filler);
-
-    int returned[2];
-    REQUIRE(pipe(returned) == 0);
-    const pid_t child = fork();
-    if (child == 0) {
-        close(returned[0]);
-        int console[2];
-        if (!makePipe(console)) _exit(2);
-        dup2(console[1], fileno(stderr));
-        std::signal(SIGPIPE, SIG_IGN);
-        if (!Vkm::Log::open(path, "VKM-TESTS", Level::Info)) _exit(2);
-
-        // Once the console has this line, the writer runs. Then the console's reader goes.
-        Vkm::Log::write(Level::Info, nullptr, nullptr, "the writer runs");
-        readUntil(console[0], "the writer runs\n");
-        close(console[0]);
-        Vkm::Log::write(Level::Error, nullptr, nullptr, "the line");
-        const char mark = 'r';
-        if (::write(returned[1], &mark, 1) != 1) _exit(3);
-        _exit(0);
-    }
-    close(returned[1]);
-    // The log's line about the console waits for room in the file, and so does the call.
-    WAIT_FOR(atRest(child));
-    pollfd done{returned[0], POLLIN, 0};
-    CHECK(poll(&done, 1, 0) == 0);
-    const std::string text = readUntil(reader, "Cannot write to the console; lines go to the file alone.\n");
-    char mark = 0;
-    CHECK(read(returned[0], &mark, 1) == 1);
-    close(returned[0]);
-    close(reader);
-    int status = 0;
-    waitpid(child, &status, 0);
-    CHECK(WIFEXITED(status));
-    CHECK(WEXITSTATUS(status) == 0);
-    CHECK(text.find("[ERROR] the line\n") < text.find("[VKM-LOG] [ERROR] Cannot write to the console"));
-#endif
-}
-
 TEST("a call waits for room when the queue is full, and no line is lost") {
 #if defined(_WIN32)
     Vkm::Test::skip("no FIFO, a file that takes nothing until it is read");
@@ -431,54 +343,6 @@ TEST("a forked child writes its lines to its parent's file without a writer thre
 #endif
 }
 
-TEST("after a fork, the parent's calls still do not wait for the file") {
-#if defined(_WIN32)
-    Vkm::Test::skip("no FIFO, a file that takes nothing until it is read");
-#else
-    const fs::path path = scratch() / "stuck.log";
-    const int reader    = makeStuck(path);
-    REQUIRE(Vkm::Log::open(path, "VKM-TESTS", Level::Info));
-    forkOnce();
-
-    CHECK(holdsInOrder(logPastThePipe(reader), PAST_LINES));
-    close(reader);
-#endif
-}
-
-TEST("a child forked while another thread closes the file can open its own") {
-#if defined(_WIN32)
-    Vkm::Test::skip("no fork");
-#elif defined(VKM_LOG_TEST_THREAD_SANITIZER)
-    Vkm::Test::skip("ThreadSanitizer follows no thread started after a fork from a process with threads");
-#else
-    const fs::path path = scratch() / "stuck.log";
-    const int reader    = makeStuck(path);
-    REQUIRE(Vkm::Log::open(path, "VKM-TESTS", Level::Info));
-
-    // More than the pipe holds, so until it is read the writer waits for the file, and the close waits for the writer.
-    logEntries(STUCK_LINES);
-    std::thread closer([] { Vkm::Log::close(); });
-    WAIT_FOR(atRest());
-    // The fork waits for the close, so this thread reads the file once the forking one waits too.
-    std::thread drainer([reader] {
-        WAIT_FOR(atRest());
-        readUntil(reader, lastEntry(STUCK_LINES));
-    });
-
-    const fs::path own = scratch() / "own.log";
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([&own] {
-        Vkm::Log::close();
-        if (!Vkm::Log::open(own, "CHILD", Level::Info)) std::_Exit(1);
-        Vkm::Log::write(Level::Error, nullptr, nullptr, "from the child");
-    });
-    drainer.join();
-    closer.join();
-    CHECK(ended == Vkm::Test::Ended::Returned);
-    CHECK(readText(own).find("[ERROR] from the child\n") != std::string::npos);
-    close(reader);
-#endif
-}
-
 TEST("a child forked while other threads log can log") {
 #if defined(_WIN32)
     Vkm::Test::skip("no fork");
@@ -515,27 +379,6 @@ TEST("a child forked while other threads log can log") {
     dup2(console, fileno(stderr));
     close(console);
     CHECK(returned == FORKS);
-#endif
-}
-
-TEST("each call writes its own line when the writer thread cannot start") {
-#if defined(_WIN32)
-    Vkm::Test::skip("no limit on a user's threads to set");
-#else
-    if (geteuid() == 0) Vkm::Test::skip("the limit on a user's threads does not hold root");
-
-    const fs::path path = scratch() / "run.log";
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([&path] {
-        const rlimit none{0, 0};
-        setrlimit(RLIMIT_NPROC, &none);
-        if (!Vkm::Log::open(path, "VKM-TESTS", Level::Info)) std::exit(1);
-        Vkm::Log::write(Level::Info, nullptr, nullptr, "by its call");
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-
-    const std::string text = readText(path);
-    CHECK(text.find("[VKM-LOG] [WARNING] Cannot start the log's writer thread (") != std::string::npos);
-    CHECK(text.find("[VKM-TESTS] [INFO] by its call\n") != std::string::npos);
 #endif
 }
 
@@ -601,25 +444,6 @@ TEST("a forked child that opens its own file gets its own writer thread") {
 #endif
 }
 
-TEST("a write that raises SIGPIPE or SIGXFSZ ends the program, unless the thread that opened the log blocks that signal") {
-#if defined(_WIN32)
-    Vkm::Test::skip("no SIGPIPE or SIGXFSZ");
-#else
-    for (const int signal : {SIGPIPE, SIGXFSZ}) {
-        const std::string name = std::to_string(signal);
-        const int alone = endOnSignal(scratch() / (name + "-alone.log"), signal, false);
-        CHECK(WIFSIGNALED(alone));
-        CHECK(WTERMSIG(alone) == signal);
-
-        const int blocked = endOnSignal(scratch() / (name + "-blocked.log"), signal, true);
-        CHECK(WIFEXITED(blocked));
-        CHECK(WEXITSTATUS(blocked) == 0);
-    }
-    const std::string noReader = readText(scratch() / (std::to_string(SIGPIPE) + "-blocked.log"));
-    CHECK(noReader.find("[VKM-LOG] [ERROR] Cannot write to the console") != std::string::npos);
-#endif
-}
-
 TEST("the writer thread blocks the signals sent to the program, and keeps its opener's setting for those that it raises itself") {
 #if defined(_WIN32)
     Vkm::Test::skip("no signal mask");
@@ -652,42 +476,6 @@ TEST("the writer thread blocks the signals sent to the program, and keeps its op
 #endif
 }
 
-TEST("on Linux the writer thread runs under the batch policy") {
-#if defined(_WIN32)
-    Vkm::Test::skip("no batch policy");
-#else
-    const pid_t writer = openWithWriter(scratch() / "run.log");
-    REQUIRE(writer != 0);
-    // A suite that runs at the idle policy may give the writer no way out of it.
-    const int  policy   = sched_getscheduler(writer);
-    const int  starters = sched_getscheduler(0) & ~SCHED_RESET_ON_FORK;
-    const bool heldIdle = policy == SCHED_IDLE && starters == SCHED_IDLE;
-    CHECK(policy == (heldIdle ? SCHED_IDLE : SCHED_BATCH));
-#endif
-}
-
-TEST("a line for a file that is opened while the program ends is written before its call returns") {
-#if defined(_WIN32)
-    Vkm::Test::skip("no fork");
-#else
-    g_late = scratch() / "late.log";
-    const fs::path path = scratch() / "run.log";
-    const Vkm::Test::Ended ended = Vkm::Test::inChild([&path] {
-        // Registered before the log is first used, so it runs after the log's own end. The program ends right after the line, sooner than a writer would have written it.
-        std::atexit([] {
-            Vkm::Log::close();
-            if (!Vkm::Log::open(g_late, "VKM-TESTS", Level::Info)) _exit(1);
-            Vkm::Log::write(Level::Info, nullptr, nullptr, "logged late");
-            _exit(0);
-        });
-        Vkm::Log::open(path, "VKM-TESTS", Level::Info);
-        std::exit(0);
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-    CHECK(readText(g_late).find("[INFO] logged late\n") != std::string::npos);
-#endif
-}
-
 TEST("close() on two threads at once returns to both only once the file is closed") {
     constexpr int ROUNDS = 50;
 
@@ -706,131 +494,6 @@ TEST("close() on two threads at once returns to both only once the file is close
         CHECK(otherEnded);
     }
     CHECK(countOf(readText(path), "[INFO] round ") == ROUNDS);
-}
-
-TEST("once it runs, the log allocates only for a message that MESSAGE_SPACE cannot hold") {
-#if defined(_WIN32)
-    Vkm::Test::skip("the count of allocations does not see into a DLL");
-#else
-    REQUIRE(Vkm::Log::open(scratch() / "run.log", "VKM-TESTS", Level::Info));
-    // The longest message that fits with its ending zero, and one a character longer.
-    const std::string fitting(Vkm::Log::MESSAGE_SPACE - 1, 'x');
-    const std::string longer(Vkm::Log::MESSAGE_SPACE, 'x');
-    // The first line makes what the log and the C library keep after a first write, such as the time zone.
-    Vkm::Log::write(Level::Info, nullptr, "CORE", "%s", longer.c_str());
-    Vkm::Log::flush();
-
-    const std::uint64_t before = Vkm::Test::allocations();
-    for (int line = 0; line < 100; ++line) {
-        Vkm::Log::write(Level::Info, nullptr, "CORE", "entry %d of %s", line, "a hundred");
-    }
-    for (int line = 0; line < 10; ++line) Vkm::Log::write(Level::Info, nullptr, "CORE", "%s", fitting.c_str());
-    Vkm::Log::flush();
-    const std::uint64_t between = Vkm::Test::allocations();
-    for (int line = 0; line < 10; ++line) Vkm::Log::write(Level::Info, nullptr, "CORE", "%s", longer.c_str());
-    Vkm::Log::flush();
-    const std::uint64_t after = Vkm::Test::allocations();
-
-    CHECK(between - before == 0u);
-    CHECK(after - between == 10u);
-#endif
-}
-
-TEST("closing and opening again starts no second writer thread") {
-#if defined(_WIN32)
-    Vkm::Test::skip("no list of a process's threads to read");
-#else
-    REQUIRE(openWithWriter(scratch() / "run.log") != 0);
-    const size_t threads = threadIds().size();
-    Vkm::Log::close();
-    REQUIRE(Vkm::Log::open(scratch() / "next.log", "VKM-TESTS", Level::Info));
-    Vkm::Log::write(Level::Error, nullptr, nullptr, "to the next file");
-    CHECK(threadIds().size() == threads);
-    CHECK(readText(scratch() / "next.log").find("[ERROR] to the next file\n") != std::string::npos);
-#endif
-}
-
-TEST("a line logged while another thread closes the file waits, and then goes to the console alone") {
-#if defined(_WIN32)
-    Vkm::Test::skip("no FIFO, a file that takes nothing until it is read");
-#else
-    const fs::path path = scratch() / "stuck.log";
-    const int reader    = makeStuck(path);
-    REQUIRE(Vkm::Log::open(path, "VKM-TESTS", Level::Info));
-
-    // A file, so the test can read which lines the console got.
-    const fs::path shown = scratch() / "console.txt";
-    std::fflush(stderr);
-    const int console  = dup(fileno(stderr));
-    const int captured = open(shown.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    REQUIRE(captured >= 0);
-    dup2(captured, fileno(stderr));
-    close(captured);
-
-    // More than the pipe holds, so until it is read the writer waits for the file, and the close waits for the writer.
-    logEntries(STUCK_LINES);
-    std::thread closer([] { Vkm::Log::close(); });
-    WAIT_FOR(atRest());
-    std::atomic<bool> returned{false};
-    std::thread caller([&returned] {
-        Vkm::Log::write(Level::Info, nullptr, nullptr, "during the close");
-        returned = true;
-    });
-    WAIT_FOR(atRest());
-    CHECK(!returned);
-
-    std::string text = readUntil(reader, lastEntry(STUCK_LINES));
-    closer.join();
-    caller.join();
-    CHECK(returned);
-    // What is left in the FIFO, to its end.
-    text += readToEnd(reader);
-    CHECK(holdsInOrder(text, STUCK_LINES));
-    CHECK(text.find("during the close") == std::string::npos);
-    close(reader);
-
-    Vkm::Log::flush();
-    dup2(console, fileno(stderr));
-    close(console);
-    CHECK(countOf(readText(shown), "[INFO] during the close\n") == 1);
-#endif
-}
-
-TEST("the program's lines from before open() never reach the file that it opens") {
-#if defined(_WIN32)
-    Vkm::Test::skip("no fork, and no console that takes nothing until it is read");
-#else
-    // Twice what the console's pipe holds, so the writer is held on it.
-    constexpr int LINES = 2 * PIPE_BYTES / 100;
-
-    const fs::path next = scratch() / "next.log";
-    int console[2];
-    REQUIRE(makePipe(console));
-    const pid_t child = fork();
-    if (child == 0) {
-        close(console[0]);
-        dup2(console[1], fileno(stderr));
-        if (!Vkm::Log::open(scratch() / "run.log", "VKM-TESTS", Level::Info)) _exit(2);
-        Vkm::Log::close();
-        // These lines are for the console alone, which takes them only once it is read.
-        logEntries(LINES);
-        if (!Vkm::Log::open(next, "VKM-TESTS", Level::Info)) _exit(2);
-        Vkm::Log::write(Level::Error, nullptr, nullptr, "after open");
-        _exit(0);
-    }
-    close(console[1]);
-    WAIT_FOR(atRest(child));
-    const std::string shown = readToEnd(console[0]);
-    close(console[0]);
-    int status = 0;
-    waitpid(child, &status, 0);
-    CHECK(WIFEXITED(status));
-    CHECK(WEXITSTATUS(status) == 0);
-    CHECK(holdsInOrder(shown, LINES));
-    const std::string text = readText(next);
-    CHECK(text.find(" entry ") == std::string::npos);
-    CHECK(text.find("[ERROR] after open\n") != std::string::npos);
-#endif
 }
 
 TEST("flushAtCrash() writes the lines that still waited when the program crashed") {

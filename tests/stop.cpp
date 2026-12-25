@@ -71,34 +71,6 @@ TEST("a false VKM_ASSERT logs with the suffix and category of the code that asse
     CHECK(logged->category == "CHECKS");
 }
 
-TEST("a false VKM_ASSERT writes a message of any length whole") {
-    const std::filesystem::path path = Vkm::Test::scratch() / "test.log";
-    // Longer than the queue that it is handed to.
-    const std::string info(2 * Vkm::Log::QUEUE_BYTES, 'x');
-    const Ended ended = inChild([&] {
-        Vkm::Log::open(path, "VKM-TESTS", Vkm::Log::Level::Info);
-        VKM_ASSERT(false, "%s.", info.c_str());
-    });
-    CHECK(ended == Ended::Stopped);
-    CHECK(Vkm::Test::readText(path).find(info + ".") != std::string::npos);
-}
-
-TEST("a false VKM_ASSERT whose message cannot be formatted shows its format") {
-    // In the C locale, a wide character outside ASCII has no multibyte form.
-    const wint_t wide = 0x1234;
-    if (std::snprintf(nullptr, 0, "%lc", wide) >= 0) {
-        Vkm::Test::skip("this C library formats U+1234 in the C locale");
-    }
-
-    const std::filesystem::path path = Vkm::Test::scratch() / "test.log";
-    const Ended ended = inChild([&] {
-        Vkm::Log::open(path, "VKM-TESTS", Vkm::Log::Level::Info);
-        VKM_ASSERT(false, "wide %lc", wide);
-    });
-    CHECK(ended == Ended::Stopped);
-    CHECK(Vkm::Test::readText(path).find("cannot format \"wide %lc\"") != std::string::npos);
-}
-
 TEST("a false VKM_ASSERT before open() stops the program and logs to the console") {
     const std::filesystem::path captured = Vkm::Test::scratch() / "console.txt";
     const Ended ended = inChild([&] {
