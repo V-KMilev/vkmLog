@@ -20,7 +20,7 @@ ctest --test-dir build --output-on-failure
 
 `ci/CMakeLists.txt` is a consumer that adds vkmTest for the suite, and fails the build on a warning in the library or its suite.
 
-It is developed inside vkmEngine, which pins it at `modules/vkmLog` and builds every library's suite: a change is tested there too, with `ctest -L vkm_log` and the engine's own suites. The engine's [CONTRIBUTING.md](https://github.com/V-KMilev/vkmEngine/blob/master/CONTRIBUTING.md#build-and-test) says how to build it.
+It is developed inside vkmEngine, which pins it at `modules/vkmLog`, a checkout of this repository. The engine does not build this suite. Run the engine's own tests on a change too, as they use the library as a game does. The engine's [CONTRIBUTING.md](https://github.com/V-KMilev/vkmEngine/blob/master/CONTRIBUTING.md#build-and-test) says how.
 
 ## What a pull request needs
 

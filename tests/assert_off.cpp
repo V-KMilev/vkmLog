@@ -19,24 +19,21 @@
 #include "vkm_test/check.h"
 #include "vkm_test/scratch.h"
 
-TEST("with VKM_LOG_ASSERTS off, a release build never evaluates the condition of a VKM_ASSERT") {
-    int evaluated = 0;
-    VKM_ASSERT(++evaluated < 0, "never %d", evaluated);
-    VKM_ASSERT(false, "never stops");
-    CHECK(evaluated == 0);
-    CHECK(!Vkm::Log::ASSERTS);
-}
-
-TEST("with VKM_LOG_ASSERTS off, a false VKM_GUARD in a release build logs an error and is false") {
+TEST("with VKM_LOG_ASSERTS off, a failed check does not stop a release build") {
     const std::filesystem::path path = Vkm::Test::scratch() / "test.log";
     REQUIRE(Vkm::Log::open(path, "VKM-TESTS", Vkm::Log::Level::Info));
+    CHECK(!Vkm::Log::ASSERTS);
     int evaluated = 0;
+    VKM_ASSERT(++evaluated < 0, "never evaluated %d", evaluated);
+    CHECK(evaluated == 0);
+
     const int line = __LINE__ + 1;
     CHECK(!VKM_GUARD(++evaluated == 0, "slot %d", 7));
     CHECK(evaluated == 1);
     CHECK(VKM_GUARD(++evaluated == 2, "never said"));
     CHECK(evaluated == 2);
 
+    // The guard's line is the only one.
     const std::string text = Vkm::Test::readText(path);
     REQUIRE(!text.empty());
     CHECK(text.find('\n') == text.size() - 1);

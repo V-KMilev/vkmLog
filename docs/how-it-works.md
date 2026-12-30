@@ -35,7 +35,7 @@ A frame may log. The budget of a line below `Error` is 10 microseconds of a runn
 
 **When the queue is full, a call waits for room.** It is full at `QUEUE_BYTES` of waiting lines, which is the lines of many frames. No line is lost, and the log says so once for the file.
 
-On Linux the suite checks what does not depend on a machine's speed: that a line below `Error` returns while the file takes nothing, and that it takes nothing from the heap.
+On Linux the suite checks what does not depend on a machine's speed: that a line below `Error` returns while the file takes nothing.
 
 ## When the program ends
 
