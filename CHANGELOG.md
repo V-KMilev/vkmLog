@@ -2,6 +2,10 @@
 
 Notable changes to vkmLog, newest first. Each release is tagged `vX.Y.Z`.
 
+## 1.0.1
+
+Nothing changes for a program that uses it. The library's own tests say each thing once, and vkmEngine does not build them any more: `CONTRIBUTING.md` says how to run them here.
+
 ## 1.0.0
 
 A thread of the log's own now writes the lines, so a frame that logs below `Error` does not wait for the disk. An assert says why its condition must hold, and a new macro can refuse a call instead of stopping the program. Every program must change its includes and some of its calls. The [README](README.md) has a first program, and [how it works](docs/how-it-works.md) explains what a call waits for and what becomes of the last lines.
