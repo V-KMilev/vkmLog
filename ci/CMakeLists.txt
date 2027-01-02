@@ -13,7 +13,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(FetchContent)
 FetchContent_Declare(vkmTest
     GIT_REPOSITORY https://github.com/V-KMilev/vkmTest.git
-    GIT_TAG        ad2898c8d4b6a7ad89dc439b289ff1b17edf0ad0 # v1.0.0
+    GIT_TAG        9ccfc082fb6d8bb4671eb1bf9009c3a55063e2f4
 )
 FetchContent_MakeAvailable(vkmTest)
 
