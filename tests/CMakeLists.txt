@@ -71,6 +71,8 @@ target_link_libraries(vkm_log_throws PRIVATE
     ${PROJECT_NAME}
     ${CMAKE_DL_LIBS}
 )
+# For vkm_test/sanitizer.h alone. It does not link vkm_test, which has an operator new of its own.
+target_include_directories(vkm_log_throws PRIVATE $<TARGET_PROPERTY:vkm_test,INTERFACE_INCLUDE_DIRECTORIES>)
 vkm_log_test_target(vkm_log_throws)
 vkm_log_add_test("vkm_log: a close that throws does not make the next close wait forever"
     vkm_log_throws
