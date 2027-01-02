@@ -14,15 +14,9 @@
 #include "vkm_log/log_file.h"
 #include "vkm_log/logger.h"
 
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-    #define SANITIZED
-#elif defined(__has_feature)
-    #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-        #define SANITIZED
-    #endif
-#endif
+#include "vkm_test/sanitizer.h"
 
-#if defined(__linux__) && !defined(SANITIZED)
+#if defined(__linux__) && !VKM_TEST_SANITIZED()
 
 namespace {
 

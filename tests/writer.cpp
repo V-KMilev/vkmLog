@@ -28,16 +28,8 @@
 #include "vkm_log/logger.h"
 
 #include "vkm_test/check.h"
+#include "vkm_test/sanitizer.h"
 #include "vkm_test/scratch.h"
-
-// GCC and Clang each have their own way to say that ThreadSanitizer is built in.
-#if defined(__SANITIZE_THREAD__)
-    #define VKM_LOG_TEST_THREAD_SANITIZER
-#elif defined(__has_feature)
-    #if __has_feature(thread_sanitizer)
-        #define VKM_LOG_TEST_THREAD_SANITIZER
-    #endif
-#endif
 
 namespace {
 
@@ -368,7 +360,7 @@ TEST("a child forked while other threads log can log") {
 TEST("a forked child that opens its own file gets its own writer thread") {
 #if defined(_WIN32)
     Vkm::Test::skip("no fork");
-#elif defined(VKM_LOG_TEST_THREAD_SANITIZER)
+#elif VKM_TEST_THREAD_SANITIZED()
     Vkm::Test::skip("ThreadSanitizer follows no thread started after a fork from a process with threads");
 #else
     constexpr int WAITERS = 3;
